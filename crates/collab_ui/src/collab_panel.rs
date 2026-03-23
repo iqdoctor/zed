@@ -492,8 +492,18 @@ impl CollabPanel {
         else {
             return;
         };
-        let width = self.width;
-        let collapsed_channels = self.collapsed_channels.clone();
+        let width = self
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.panel_size_state::<Self>(cx))
+            .ok()
+            .flatten()
+            .and_then(|size_state| size_state.size)
+            .or(self.width);
+        let collapsed_channels = if self.collapsed_channels.is_empty() {
+            None
+        } else {
+            Some(self.collapsed_channels.iter().map(|id| id.0).collect())
+        };
         let kvp = KeyValueStore::global(cx);
         self.pending_serialization = cx.background_spawn(
             async move {
@@ -501,9 +511,7 @@ impl CollabPanel {
                     serialization_key,
                     serde_json::to_string(&SerializedCollabPanel {
                         width,
-                        collapsed_channels: Some(
-                            collapsed_channels.iter().map(|cid| cid.0).collect(),
-                        ),
+                        collapsed_channels,
                     })?,
                 )
                 .await?;
@@ -3193,14 +3201,18 @@ impl Panel for CollabPanel {
         });
     }
 
-    fn size(&self, _window: &Window, cx: &App) -> Pixels {
-        self.width
-            .unwrap_or_else(|| CollaborationPanelSettings::get_global(cx).default_width)
+    fn default_size(&self, _window: &Window, cx: &App) -> Pixels {
+        CollaborationPanelSettings::get_global(cx).default_width
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.width = size;
-        cx.notify();
+    fn initial_size_state(&self, _window: &Window, _cx: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: self.width,
+            flexible_size_ratio: None,
+        }
+    }
+
+    fn size_state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.defer_in(window, |this, _, cx| {
             this.serialize(cx);
         });

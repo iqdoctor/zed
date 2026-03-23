@@ -767,8 +767,14 @@ impl AgentPanel {
             return;
         };
 
-        let width = self.width;
-        let flexible_width_ratio = self.flexible_width_ratio;
+        let (width, flexible_width_ratio) = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| {
+                workspace.read_with(cx, |workspace, cx| workspace.panel_size_state::<Self>(cx))
+            })
+            .map(|size_state| (size_state.size, size_state.flexible_size_ratio))
+            .unwrap_or((self.width, self.flexible_width_ratio));
         let selected_agent_type = self.selected_agent_type.clone();
         let start_thread_in = Some(self.start_thread_in);
 
@@ -3143,40 +3149,29 @@ impl Panel for AgentPanel {
         });
     }
 
-    fn size(&self, window: &Window, cx: &App) -> Pixels {
+    fn default_size(&self, window: &Window, cx: &App) -> Pixels {
         let settings = AgentSettings::get_global(cx);
         match self.position(window, cx) {
-            DockPosition::Left | DockPosition::Right => {
-                self.width.unwrap_or(settings.default_width)
-            }
-            DockPosition::Bottom => self.height.unwrap_or(settings.default_height),
+            DockPosition::Left | DockPosition::Right => settings.default_width,
+            DockPosition::Bottom => settings.default_height,
         }
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.position(window, cx) {
-            DockPosition::Left | DockPosition::Right => self.width = size,
-            DockPosition::Bottom => self.height = size,
+    fn initial_size_state(&self, _window: &Window, _cx: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: match agent_panel_dock_position(_cx) {
+                DockPosition::Left | DockPosition::Right => self.width,
+                DockPosition::Bottom => self.height,
+            },
+            flexible_size_ratio: self.flexible_width_ratio,
         }
-        self.serialize(cx);
-        cx.notify();
     }
 
-    fn supports_flexible_size(&self, window: &Window, cx: &App) -> bool {
+    fn supports_flexible_size(&self, _window: &Window, _cx: &App) -> bool {
         true
     }
 
-    fn flexible_size_ratio(&self, _window: &Window, _cx: &App) -> Option<f32> {
-        self.flexible_width_ratio
-    }
-
-    fn set_flexible_size_ratio(
-        &mut self,
-        ratio: Option<f32>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.flexible_width_ratio = ratio;
+    fn size_state_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.serialize(cx);
         cx.notify();
     }

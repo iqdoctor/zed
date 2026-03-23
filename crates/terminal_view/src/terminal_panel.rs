@@ -1553,21 +1553,25 @@ impl Panel for TerminalPanel {
         });
     }
 
-    fn size(&self, window: &Window, cx: &App) -> Pixels {
+    fn default_size(&self, window: &Window, cx: &App) -> Pixels {
         let settings = TerminalSettings::get_global(cx);
         match self.position(window, cx) {
-            DockPosition::Left | DockPosition::Right => {
-                self.width.unwrap_or(settings.default_width)
-            }
-            DockPosition::Bottom => self.height.unwrap_or(settings.default_height),
+            DockPosition::Left | DockPosition::Right => settings.default_width,
+            DockPosition::Bottom => settings.default_height,
         }
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.position(window, cx) {
-            DockPosition::Left | DockPosition::Right => self.width = size,
-            DockPosition::Bottom => self.height = size,
+    fn initial_size_state(&self, window: &Window, cx: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: match self.position(window, cx) {
+                DockPosition::Left | DockPosition::Right => self.width,
+                DockPosition::Bottom => self.height,
+            },
+            flexible_size_ratio: None,
         }
+    }
+
+    fn size_state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         cx.defer_in(window, |this, _, cx| {
             this.serialize(cx);

@@ -21,7 +21,7 @@ use time::{OffsetDateTime, UtcOffset};
 use ui::{
     Avatar, Button, Icon, IconButton, IconName, Label, Tab, Tooltip, h_flex, prelude::*, v_flex,
 };
-use util::{ResultExt, TryFutureExt};
+use util::ResultExt;
 use workspace::notifications::{
     Notification as WorkspaceNotification, NotificationId, SuppressEvent,
 };
@@ -149,12 +149,12 @@ impl NotificationPanel {
                 pending_serialization: Task::ready(None),
                 workspace: workspace_handle,
                 focus_handle: cx.focus_handle(),
+                subscriptions: Default::default(),
                 current_notification_toast: None,
-                subscriptions: Vec::new(),
                 active: false,
-                mark_as_read_tasks: HashMap::default(),
                 width: None,
-                unseen_notifications: Vec::new(),
+                mark_as_read_tasks: Default::default(),
+                unseen_notifications: Default::default(),
             };
 
             let mut old_dock_position = this.position(window, cx);
@@ -208,7 +208,20 @@ impl NotificationPanel {
     }
 
     fn serialize(&mut self, cx: &mut Context<Self>) {
-        let width = self.width;
+        let width = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| {
+                workspace
+                    .read_with(cx, |workspace, cx| {
+                        workspace
+                            .panel_size_state::<Self>(cx)
+                            .and_then(|size_state| size_state.size)
+                    })
+                    .ok()
+            })
+            .flatten()
+            .or(self.width);
         let kvp = KeyValueStore::global(cx);
         self.pending_serialization = cx.background_spawn(
             async move {
@@ -632,15 +645,19 @@ impl Panel for NotificationPanel {
         });
     }
 
-    fn size(&self, _: &Window, cx: &App) -> Pixels {
-        self.width
-            .unwrap_or_else(|| NotificationPanelSettings::get_global(cx).default_width)
+    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
+        NotificationPanelSettings::get_global(cx).default_width
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
-        self.width = size;
+    fn initial_size_state(&self, _window: &Window, _cx: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: self.width,
+            flexible_size_ratio: None,
+        }
+    }
+
+    fn size_state_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.serialize(cx);
-        cx.notify();
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {

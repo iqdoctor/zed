@@ -149,7 +149,6 @@ pub struct ProjectPanel {
     _dragged_entry_destination: Option<Arc<Path>>,
     workspace: WeakEntity<Workspace>,
     width: Option<Pixels>,
-    pending_serialization: Task<Option<()>>,
     diagnostics: HashMap<(WorktreeId, Arc<RelPath>), DiagnosticSeverity>,
     diagnostic_counts: HashMap<(WorktreeId, Arc<RelPath>), DiagnosticCount>,
     diagnostic_summary_update: Task<()>,
@@ -879,7 +878,6 @@ impl ProjectPanel {
                 _dragged_entry_destination: None,
                 workspace: workspace.weak_handle(),
                 width: None,
-                pending_serialization: Task::ready(None),
                 diagnostics: Default::default(),
                 diagnostic_counts: Default::default(),
                 diagnostic_summary_update: Task::ready(()),
@@ -1123,9 +1121,19 @@ impl ProjectPanel {
         else {
             return;
         };
-        let width = self.width;
+
+        let width = self
+            .workspace
+            .read_with(cx, |workspace, cx| {
+                workspace
+                    .panel_size_state::<Self>(cx)
+                    .and_then(|size_state| size_state.size)
+            })
+            .ok()
+            .flatten()
+            .or(self.width);
         let kvp = KeyValueStore::global(cx);
-        self.pending_serialization = cx.background_spawn(
+        cx.background_spawn(
             async move {
                 kvp.write_kvp(
                     serialization_key,
@@ -1135,7 +1143,8 @@ impl ProjectPanel {
                 anyhow::Ok(())
             }
             .log_err(),
-        );
+        )
+        .detach();
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7252,17 +7261,19 @@ impl Panel for ProjectPanel {
         });
     }
 
-    fn size(&self, _: &Window, cx: &App) -> Pixels {
-        self.width
-            .unwrap_or_else(|| ProjectPanelSettings::get_global(cx).default_width)
+    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
+        ProjectPanelSettings::get_global(cx).default_width
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.width = size;
-        cx.notify();
-        cx.defer_in(window, |this, _, cx| {
-            this.serialize(cx);
-        });
+    fn initial_size_state(&self, _: &Window, _: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: self.width,
+            flexible_size_ratio: None,
+        }
+    }
+
+    fn size_state_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.serialize(cx);
     }
 
     fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {

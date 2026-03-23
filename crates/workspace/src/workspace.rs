@@ -2126,6 +2126,30 @@ impl Workspace {
         }
     }
 
+    pub fn panel_size_state<T: Panel>(&self, cx: &App) -> Option<dock::PanelSizeState> {
+        self.all_docks().into_iter().find_map(|dock| {
+            let dock = dock.read(cx);
+            let panel = dock.panel::<T>()?;
+            dock.stored_panel_size_state(&panel)
+        })
+    }
+
+    pub fn set_panel_size_state<T: Panel>(
+        &mut self,
+        size_state: dock::PanelSizeState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel) = self.panel::<T>(cx) else {
+            return false;
+        };
+
+        let dock = self.dock_at_position(panel.position(window, cx));
+        dock.update(cx, |dock, cx| {
+            dock.set_panel_size_state(&panel, size_state, cx)
+        })
+    }
+
     pub fn flexible_dock_size(
         &self,
         position: DockPosition,
@@ -2148,19 +2172,27 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) -> Pixels {
+        let size_state = dock.stored_panel_size_state(panel).unwrap_or_default();
+
         if dock.position().axis() == Axis::Horizontal && panel.supports_flexible_size(window, cx) {
-            let ratio = panel
-                .flexible_size_ratio(window, cx)
+            let ratio = size_state
+                .flexible_size_ratio
                 .or_else(|| self.default_flexible_dock_ratio(dock.position(), cx));
 
             if let Some(ratio) = ratio {
                 return self
                     .flexible_dock_size(dock.position(), ratio, window, cx)
-                    .unwrap_or_else(|| panel.size(window, cx));
+                    .unwrap_or_else(|| {
+                        size_state
+                            .size
+                            .unwrap_or_else(|| panel.default_size(window, cx))
+                    });
             }
         }
 
-        panel.size(window, cx)
+        size_state
+            .size
+            .unwrap_or_else(|| panel.default_size(window, cx))
     }
 
     pub fn flexible_dock_ratio_for_size(
@@ -6852,27 +6884,36 @@ impl Workspace {
                 },
             ))
             .on_action(cx.listener(
-                |workspace: &mut Workspace, _: &ResetActiveDockSize, window, cx| {
+                |workspace: &mut Workspace, _: &ResetActiveDockSize, _window, cx| {
                     for dock in workspace.all_docks() {
-                        if dock.focus_handle(cx).contains_focused(window, cx) {
-                            let Some(panel) = dock.read(cx).active_panel() else {
-                                return;
-                            };
-
-                            // Set to `None`, then the size will fall back to the default.
-                            panel.clone().set_size(None, window, cx);
-
+                        if dock.focus_handle(cx).contains_focused(_window, cx) {
+                            let panel = dock.read(cx).active_panel().cloned();
+                            if let Some(panel) = panel {
+                                dock.update(cx, |dock, cx| {
+                                    dock.set_panel_size_state(
+                                        panel.as_ref(),
+                                        dock::PanelSizeState::default(),
+                                        cx,
+                                    );
+                                });
+                            }
                             return;
                         }
                     }
                 },
             ))
             .on_action(cx.listener(
-                |workspace: &mut Workspace, _: &ResetOpenDocksSize, window, cx| {
+                |workspace: &mut Workspace, _: &ResetOpenDocksSize, _window, cx| {
                     for dock in workspace.all_docks() {
-                        if let Some(panel) = dock.read(cx).visible_panel() {
-                            // Set to `None`, then the size will fall back to the default.
-                            panel.clone().set_size(None, window, cx);
+                        let panel = dock.read(cx).visible_panel().cloned();
+                        if let Some(panel) = panel {
+                            dock.update(cx, |dock, cx| {
+                                dock.set_panel_size_state(
+                                    panel.as_ref(),
+                                    dock::PanelSizeState::default(),
+                                    cx,
+                                );
+                            });
                         }
                     }
                 },
@@ -12074,14 +12115,15 @@ mod tests {
 
             assert_eq!(reopened_width, resized_width);
 
-            let flexible_ratio = workspace
-                .right_dock()
-                .read(cx)
+            let right_dock = workspace.right_dock().read(cx);
+            let flexible_panel = right_dock
                 .visible_panel()
                 .expect("flexible dock should still have a visible panel");
-            assert_eq!(flexible_ratio.panel_id(), panel);
+            assert_eq!(flexible_panel.panel_id(), panel);
             assert_eq!(
-                flexible_ratio.flexible_size_ratio(window, cx),
+                right_dock
+                    .stored_panel_size_state(flexible_panel.as_ref())
+                    .and_then(|size_state| size_state.flexible_size_ratio),
                 Some(resized_width.to_f64() as f32 / workspace.bounds.size.width.to_f64() as f32)
             );
         });
@@ -12171,12 +12213,10 @@ mod tests {
             );
             assert_eq!(
                 left_dock.read(cx).active_panel_size(window, cx).unwrap(),
-                panel_1.size(window, cx)
+                px(300.)
             );
 
-            left_dock.update(cx, |left_dock, cx| {
-                left_dock.resize_active_panel(Some(px(1337.)), window, cx)
-            });
+            workspace.resize_left_dock(px(1337.), window, cx);
             assert_eq!(
                 workspace
                     .right_dock()
@@ -12262,7 +12302,7 @@ mod tests {
             let bottom_dock = workspace.bottom_dock();
             assert_eq!(
                 bottom_dock.read(cx).active_panel_size(window, cx).unwrap(),
-                panel_1.size(window, cx),
+                px(300.),
             );
             // Close bottom dock and move panel_1 back to the left.
             bottom_dock.update(cx, |bottom_dock, cx| {

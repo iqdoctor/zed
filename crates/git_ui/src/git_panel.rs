@@ -925,7 +925,13 @@ impl GitPanel {
     }
 
     fn serialize(&mut self, cx: &mut Context<Self>) {
-        let width = self.width;
+        let width = self
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.panel_size_state::<Self>(cx))
+            .ok()
+            .flatten()
+            .and_then(|size_state| size_state.size)
+            .or(self.width);
         let amend_pending = self.amend_pending;
         let signoff_enabled = self.signoff_enabled;
         let kvp = KeyValueStore::global(cx);
@@ -5795,13 +5801,18 @@ impl Panel for GitPanel {
         });
     }
 
-    fn size(&self, _: &Window, cx: &App) -> Pixels {
-        self.width
-            .unwrap_or_else(|| GitPanelSettings::get_global(cx).default_width)
+    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
+        GitPanelSettings::get_global(cx).default_width
     }
 
-    fn set_size(&mut self, size: Option<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
-        self.width = size;
+    fn initial_size_state(&self, _window: &Window, _cx: &App) -> workspace::dock::PanelSizeState {
+        workspace::dock::PanelSizeState {
+            size: self.width,
+            flexible_size_ratio: None,
+        }
+    }
+
+    fn size_state_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.serialize(cx);
         cx.notify();
     }
